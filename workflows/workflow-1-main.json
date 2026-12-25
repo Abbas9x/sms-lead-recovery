@@ -140,7 +140,9 @@
             }
           ]
         },
-        "options": {}
+        "options": {
+          "cellFormat": "RAW"
+        }
       },
       "id": "2300d49f-cdbd-497d-a6ce-bf6ece776106",
       "name": "Log Invalid Payload",
@@ -174,12 +176,26 @@
     },
     {
       "parameters": {
-        "operation": "lookup",
+        "operation": "read",
         "documentId": {
           "__rl": true,
           "value": "={{ $env.GOOGLE_SHEETS_ID }}",
           "mode": "id"
-        }
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "leads",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "phone",
+              "lookupValue": "={{ $json.phone }}"
+            }
+          ]
+        },
+        "options": {}
       },
       "id": "dcbdc3ce-ac33-4258-98fb-01e271709bb4",
       "name": "Lookup Current Lead Status",
@@ -231,7 +247,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// NODE — Status Gate\n// Looks up the lead row(s) and the opt_outs table, then decides whether to proceed.\nconst payload = $('Validate Payload').first().json;\nconst leadRows = $items('Lookup Current Lead Status').map(i => i.json).filter(r => r && r.phone);\nconst optOutRows = $items('Read Opt-Outs (Safety Recheck)').map(i => i.json).filter(r => r && r.phone);\n\nconst phone = payload.phone;\nconst leadRef = payload.lead_ref;\n\n// 1) Opt-out hard stop\nconst isOptedOut = optOutRows.some(r => (r.phone || '').toString().trim() === phone);\nif (isOptedOut) {\n  return [{ json: { ...payload, should_send: false, stop_reason: 'opted_out_at_followup_time' } }];\n}\n\nif (!leadRows.length) {\n  return [{ json: { ...payload, should_send: false, stop_reason: 'lead_row_not_found' } }];\n}\n\n// 2) Find the right lead row — prefer match on lead_ref (id column), else most recent\nlet targetRow = null;\nif (leadRef) {\n  targetRow = leadRows.find(r => (r.id || '').toString() === leadRef.toString()) || null;\n}\nif (!targetRow) {\n  targetRow = leadRows.slice().sort((a, b) => Date.parse(b.timestamp || 0) - Date.parse(a.timestamp || 0))[0];\n}\n\nconst currentStatus = (targetRow.status || '').toLowerCase().trim();\nconst STOP_STATUSES = ['booked', 'closed', 'opted_out', 'contacted_high', 'follow_up_sent'];\nif (STOP_STATUSES.includes(currentStatus)) {\n  return [{ json: { ...payload, should_send: false, stop_reason: 'status_already_' + currentStatus, current_status: currentStatus, row_id: targetRow.id, row_phone: targetRow.phone } }];\n}\n\nif (currentStatus !== 'follow_up_scheduled') {\n  return [{ json: { ...payload, should_send: false, stop_reason: 'unexpected_status_' + currentStatus, current_status: currentStatus } }];\n}\n\nreturn [{\n  json: {\n    ...payload,\n    should_send: true,\n    current_status: currentStatus,\n    row_id: targetRow.id,\n    row_phone: targetRow.phone,\n    row_existing_notes: targetRow.notes || ''\n  }\n}];\n"
+        "jsCode": "// NODE — Status Gate\n// Looks up the lead row(s) and the opt_outs table, then decides whether to proceed.\nconst payload = $('Validate Payload').first().json;\nconst leadRows = $items('Lookup Current Lead Status').map(i => i.json).filter(r => r && r.phone);\nconst optOutItems = $items('Read Opt-Outs (Safety Recheck)');\nconst optOutRows = optOutItems.map(i => i.json).filter(r => r && r.phone);\nconst digits = p => (p || '').toString().replace(/[^0-9]/g, '').slice(-10);\n\nconst phone = payload.phone;\nconst leadRef = payload.lead_ref;\n\n// 0) If the opt-out list cannot be read, do not send\nif (optOutItems.some(i => i.error || i.json.error)) {\n  return [{ json: { ...payload, should_send: false, stop_reason: 'opt_out_check_failed' } }];\n}\n\n// 1) Opt-out hard stop\nconst isOptedOut = optOutRows.some(r => digits(r.phone) === digits(phone));\nif (isOptedOut) {\n  return [{ json: { ...payload, should_send: false, stop_reason: 'opted_out_at_followup_time' } }];\n}\n\nif (!leadRows.length) {\n  return [{ json: { ...payload, should_send: false, stop_reason: 'lead_row_not_found' } }];\n}\n\n// 2) Find the right lead row — prefer match on lead_ref (id column), else most recent\nlet targetRow = null;\nif (leadRef) {\n  targetRow = leadRows.find(r => (r.id || '').toString() === leadRef.toString()) || null;\n}\nif (!targetRow) {\n  targetRow = leadRows.slice().sort((a, b) => Date.parse(b.timestamp || 0) - Date.parse(a.timestamp || 0))[0];\n}\n\nconst currentStatus = (targetRow.status || '').toLowerCase().trim();\nconst STOP_STATUSES = ['booked', 'closed', 'opted_out', 'contacted_high', 'follow_up_sent'];\nif (STOP_STATUSES.includes(currentStatus)) {\n  return [{ json: { ...payload, should_send: false, stop_reason: 'status_already_' + currentStatus, current_status: currentStatus, row_id: targetRow.id, row_phone: targetRow.phone } }];\n}\n\nif (currentStatus !== 'follow_up_scheduled') {\n  return [{ json: { ...payload, should_send: false, stop_reason: 'unexpected_status_' + currentStatus, current_status: currentStatus } }];\n}\n\nreturn [{\n  json: {\n    ...payload,\n    should_send: true,\n    current_status: currentStatus,\n    row_id: targetRow.id,\n    row_phone: targetRow.phone,\n    row_existing_notes: targetRow.notes || ''\n  }\n}];\n"
       },
       "id": "a8f6763c-2604-47c9-954b-67c3031b3368",
       "name": "Status Gate",
@@ -370,10 +386,10 @@
           "mappingMode": "defineBelow",
           "value": {
             "timestamp": "={{ new Date().toISOString() }}",
-            "phone": "={{ $json.phone }}",
+            "phone": "={{ $('Build Follow-Up SMS').first().json.phone }}",
             "error_type": "wf2_sms_send_failure",
             "error_message": "={{ JSON.stringify($json).substring(0,500) }}",
-            "raw_input": "={{ ($json.sms_body || '').substring(0,500) }}",
+            "raw_input": "={{ ($('Build Follow-Up SMS').first().json.sms_body || '').substring(0,500) }}",
             "node_name": "Send Follow-Up SMS"
           },
           "matchingColumns": [],
@@ -428,7 +444,9 @@
             }
           ]
         },
-        "options": {}
+        "options": {
+          "cellFormat": "RAW"
+        }
       },
       "id": "0b4ee066-4dac-420c-8767-d8d8ce34ec97",
       "name": "Log SMS Send Failure",
@@ -466,7 +484,7 @@
             },
             {
               "name": "Body",
-              "value": "=⚠️ {{ $env.BUSINESS_NAME }} — 24h follow-up SMS to {{ $json.phone }} failed. Check error_log."
+              "value": "=⚠️ {{ $env.BUSINESS_NAME }} — 24h follow-up SMS to {{ $('Build Follow-Up SMS').first().json.phone }} failed. Check error_log."
             }
           ]
         },
@@ -492,7 +510,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Prepare update payload — append timestamp note to existing notes\nconst d = $json;\nconst nowIso = new Date().toISOString();\nconst existingNotes = d.row_existing_notes || '';\nconst newNote = `${existingNotes}\\n[${nowIso}]: 24h follow-up SMS sent`.trim();\nreturn [{ json: { ...d, _update_status: 'follow_up_sent', _update_notes: newNote, _update_last_contact: nowIso } }];\n"
+        "jsCode": "// Prepare update payload — append timestamp note to existing notes\nconst d = $('Build Follow-Up SMS').first().json;\nconst nowIso = new Date().toISOString();\nconst existingNotes = d.row_existing_notes || '';\nconst newNote = `${existingNotes}\\n[${nowIso}]: 24h follow-up SMS sent`.trim();\nreturn [{ json: { ...d, _update_status: 'follow_up_sent', _update_notes: newNote, _update_last_contact: nowIso } }];\n"
       },
       "id": "408927ee-ce14-4b6d-a928-49b53448f20d",
       "name": "Prep Lead Status Update",
@@ -563,7 +581,9 @@
             }
           ]
         },
-        "options": {}
+        "options": {
+          "cellFormat": "RAW"
+        }
       },
       "id": "9db25ac8-7e8a-4445-93bb-18f7d3122004",
       "name": "Update Lead → follow_up_sent",
@@ -600,7 +620,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const item = $input.first();\nconst params = item.json.body || item.json;\nreturn [{ \n  json: { \n    ...params, \n    _sig_validated: false, \n    _sig_skipped: true, \n    _twilio_message_sid: params.MessageSid || null \n  } \n}];"
+        "jsCode": "// Twilio signs every webhook: base64(HMAC-SHA1(auth token, URL + sorted POST params)).\n// Needs NODE_FUNCTION_ALLOW_BUILTIN=crypto. Turn off only for local testing.\nconst crypto = require('crypto');\nconst item = $input.first();\nconst params = item.json.body || {};\nconst enforce = String($env.ENFORCE_TWILIO_SIG ?? 'true').toLowerCase() !== 'false';\n\nif (enforce) {\n  const token = $env.TWILIO_AUTH_TOKEN;\n  const url = $env.TWILIO_WEBHOOK_URL; // the exact public URL set in the Twilio console\n  if (!token || !url) throw new Error('Set TWILIO_AUTH_TOKEN and TWILIO_WEBHOOK_URL, or ENFORCE_TWILIO_SIG=false for local testing');\n  const data = url + Object.keys(params).sort().map(k => k + params[k]).join('');\n  const expected = Buffer.from(crypto.createHmac('sha1', token).update(data, 'utf8').digest('base64'));\n  const given = Buffer.from(String((item.json.headers || {})['x-twilio-signature'] || ''));\n  if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) {\n    throw new Error('Rejected: bad Twilio signature');\n  }\n}\n\nreturn [{ json: { ...params, _sig_validated: enforce, _twilio_message_sid: params.MessageSid || null } }];\n"
       },
       "id": "506ab4a5-3e8c-42b8-8c21-37f51c6867c7",
       "name": "Twilio Signature Validation",
@@ -639,11 +659,12 @@
           "name": "Google Sheets account"
         }
       },
-      "onError": "continueRegularOutput"
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
     },
     {
       "parameters": {
-        "jsCode": "// NODE 4 — Opt-Out & Compliance Keyword Detection\n// Reads original Twilio payload from sig validation node, and opt_outs rows from the previous Sheets read.\n\nconst twilioItem = $('Twilio Signature Validation').first().json;\nconst optOutRows = $items('Read Opt-Outs Tab').map(i => i.json);\n\nconst fromRaw = (twilioItem.From || '').toString();\nconst body = (twilioItem.Body || '').toString().trim();\nconst bodyLower = body.toLowerCase();\n\n// Normalize phone for comparison (strip non-digits, prefix +1 if 10 digit US)\nfunction normalizePhone(p) {\n  if (!p) return null;\n  const digits = String(p).replace(/[^0-9]/g, '');\n  if (digits.length === 10) return '+1' + digits;\n  if (digits.length === 11 && digits.startsWith('1')) return '+' + digits;\n  if (digits.length === 12) return '+' + digits.replace(/^\\+/, '');\n  if (String(p).startsWith('+') && digits.length >= 10) return '+' + digits;\n  return null;\n}\n\nconst phone = normalizePhone(fromRaw);\n\nconst OPT_OUT_KEYWORDS = ['stop', 'stopall', 'unsubscribe', 'cancel', 'end', 'quit'];\nconst HELP_KEYWORDS = ['help', 'info'];\nconst START_KEYWORDS = ['start', 'unstop', 'yes', 'resubscribe'];\n\nfunction matchesKeyword(text, list) {\n  if (!text) return false;\n  if (list.includes(text)) return true; // exact whole-message\n  for (const k of list) {\n    // Match as whole word\n    const re = new RegExp('(^|\\\\s|[!?.,;])' + k + '($|\\\\s|[!?.,;])', 'i');\n    if (re.test(text)) return true;\n  }\n  return false;\n}\n\nconst isOptOut = matchesKeyword(bodyLower, OPT_OUT_KEYWORDS);\nconst isHelp = !isOptOut && matchesKeyword(bodyLower, HELP_KEYWORDS);\nconst isStart = !isOptOut && !isHelp && matchesKeyword(bodyLower, START_KEYWORDS);\n\n// Check if already in opt_outs sheet\nlet alreadyOptedOut = false;\nlet optOutRowIndex = null;\nfor (let i = 0; i < optOutRows.length; i++) {\n  const r = optOutRows[i];\n  const rowPhone = (r.phone || '').toString().trim();\n  if (rowPhone === phone) {\n    alreadyOptedOut = true;\n    optOutRowIndex = i; // 0-based within data; sheet row = i + 2 (header offset)\n    break;\n  }\n}\n\nlet action = 'continue';\nif (isOptOut) action = 'opt_out';\nelse if (isHelp) action = 'help';\nelse if (isStart) action = 'start';\nelse if (alreadyOptedOut) action = 'already_opted_out';\n\nreturn [{\n  json: {\n    ...twilioItem,\n    phone_normalized: phone,\n    body_clean_preview: body.substring(0, 200),\n    action,\n    already_opted_out: alreadyOptedOut,\n    opt_out_row_index: optOutRowIndex,\n    opt_out_sheet_row: optOutRowIndex != null ? (optOutRowIndex + 2) : null\n  }\n}];\n"
+        "jsCode": "// NODE 4 — Opt-Out & Compliance Keyword Detection\n// Reads original Twilio payload from sig validation node, and opt_outs rows from the previous Sheets read.\n\nconst twilioItem = $('Twilio Signature Validation').first().json;\nconst optOutItems = $items('Read Opt-Outs Tab');\nconst optOutReadFailed = optOutItems.some(i => i.error || i.json.error);\nconst optOutRows = optOutItems.map(i => i.json);\n\nconst fromRaw = (twilioItem.From || '').toString();\nconst body = (twilioItem.Body || '').toString().trim();\nconst bodyLower = body.toLowerCase();\n\n// Normalize phone for comparison (strip non-digits, prefix +1 if 10 digit US)\nfunction normalizePhone(p) {\n  if (!p) return null;\n  const digits = String(p).replace(/[^0-9]/g, '');\n  if (digits.length === 10) return '+1' + digits;\n  if (digits.length === 11 && digits.startsWith('1')) return '+' + digits;\n  if (digits.length === 12) return '+' + digits.replace(/^\\+/, '');\n  if (String(p).startsWith('+') && digits.length >= 10) return '+' + digits;\n  return null;\n}\n\nconst phone = normalizePhone(fromRaw);\n\nconst OPT_OUT_KEYWORDS = ['stop', 'stopall', 'unsubscribe', 'cancel', 'end', 'quit'];\nconst HELP_KEYWORDS = ['help', 'info'];\nconst START_KEYWORDS = ['start', 'unstop', 'yes', 'resubscribe'];\n\n// Keywords count only when they are the whole message, so \"can you help with my AC\"\n// or \"I need to cancel my old quote\" still reaches Claude as a lead.\n// \"stop\" and \"unsubscribe\" also count when they open the message (\"stop texting me\").\nconst whole = bodyLower.replace(/[^a-z\\s]/g, '').trim();\nconst isOptOut = OPT_OUT_KEYWORDS.includes(whole) || /^(please\\s+)?(stop|unsubscribe)\\b/.test(whole);\nconst isHelp = !isOptOut && HELP_KEYWORDS.includes(whole);\nconst isStart = !isOptOut && !isHelp && START_KEYWORDS.includes(whole);\n\n// Check if already in opt_outs sheet\nlet alreadyOptedOut = false;\nlet optOutRowIndex = null;\nfor (let i = 0; i < optOutRows.length; i++) {\n  const r = optOutRows[i];\n  const rowPhone = normalizePhone(r.phone); // rows saved before RAW mode lost their \"+\"\n  if (rowPhone === phone) {\n    alreadyOptedOut = true;\n    optOutRowIndex = i; // 0-based within data; sheet row = i + 2 (header offset)\n    break;\n  }\n}\n\n// If the opt-out list cannot be read, stop rather than risk texting someone who opted out.\nif (optOutReadFailed && !isOptOut) throw new Error('Could not read opt_outs, not replying');\n\nlet action = 'continue';\nif (isOptOut) action = 'opt_out';\nelse if (isHelp) action = 'help';\nelse if (isStart && (alreadyOptedOut || whole !== 'yes')) action = 'start';\nelse if (alreadyOptedOut) action = 'already_opted_out';\n\nreturn [{\n  json: {\n    ...twilioItem,\n    phone_normalized: phone,\n    body_clean_preview: body.substring(0, 200),\n    action,\n    already_opted_out: alreadyOptedOut,\n    opt_out_row_index: optOutRowIndex,\n    opt_out_sheet_row: optOutRowIndex != null ? (optOutRowIndex + 2) : null\n  }\n}];\n"
       },
       "id": "eab56a70-be6f-48b5-88cf-b8c5fdd29571",
       "name": "Opt-Out Detection",
@@ -778,7 +799,7 @@
     },
     {
       "parameters": {
-        "operation": "append",
+        "operation": "appendOrUpdate",
         "documentId": {
           "__rl": true,
           "value": "={{ $env.GOOGLE_SHEETS_ID }}",
@@ -796,7 +817,9 @@
             "opted_out_at": "={{ new Date().toISOString() }}",
             "businessId": "={{ $env.BUSINESS_NAME }}"
           },
-          "matchingColumns": [],
+          "matchingColumns": [
+            "phone"
+          ],
           "schema": [
             {
               "id": "phone",
@@ -827,7 +850,9 @@
             }
           ]
         },
-        "options": {}
+        "options": {
+          "cellFormat": "RAW"
+        }
       },
       "id": "9c569e67-019f-4337-94b5-90f9d295eebd",
       "name": "Append to Opt-Outs",
@@ -866,7 +891,7 @@
           "parameters": [
             {
               "name": "To",
-              "value": "={{ $json.phone_normalized }}"
+              "value": "={{ $('Opt-Out Detection').first().json.phone_normalized }}"
             },
             {
               "name": "From",
@@ -1049,7 +1074,7 @@
           "parameters": [
             {
               "name": "To",
-              "value": "={{ $json.phone_normalized }}"
+              "value": "={{ $('Opt-Out Detection').first().json.phone_normalized }}"
             },
             {
               "name": "From",
@@ -1158,7 +1183,9 @@
             }
           ]
         },
-        "options": {}
+        "options": {
+          "cellFormat": "RAW"
+        }
       },
       "id": "44587e0a-87d1-4b7b-9ca8-4627cc988615",
       "name": "Rate Limit Long-Term Log",
@@ -1178,7 +1205,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// NODE — Data Cleaning & Normalization\nconst src = $('Rate Limit Check').first().json;\nconst bodyRaw = (src.Body || '').toString();\n\n// Phone already normalized upstream; re-validate strictly here.\nconst phone = src.phone_normalized;\nif (!phone || !/^\\+1\\d{10}$/.test(phone)) {\n  // Hand off to error path via a thrown error; caller has onError handling.\n  return [{ json: { ...src, validation_failed: true, validation_error: 'invalid_phone' } }];\n}\n\nlet body = bodyRaw.trim();\nif (!body) {\n  return []; // silent stop\n}\nif (body.length === 1) {\n  return []; // single char\n}\n// Strip emoji + whitespace; if nothing left → pure emoji\nconst stripped = body.replace(/[\\p{Extended_Pictographic}\\p{Emoji_Presentation}\\s]/gu, '');\nif (stripped.length === 0) {\n  return [];\n}\n\nif (body.length > 1000) body = body.substring(0, 1000);\n\nconst lower = body.toLowerCase();\nconst INJECTION_PATTERNS = [\n  'ignore previous','ignore all','system:','assistant:',\n  'new instruction','forget everything','you are now',\n  'disregard','override'\n];\nlet flagged = false;\nlet flaggedPattern = null;\nfor (const p of INJECTION_PATTERNS) {\n  if (lower.includes(p)) { flagged = true; flaggedPattern = p; break; }\n}\n\nreturn [{\n  json: {\n    ...src,\n    phone_normalized: phone,\n    message_clean: body,\n    message_length: body.length,\n    injection_flagged: flagged,\n    injection_pattern: flaggedPattern,\n    validation_failed: false\n  }\n}];\n"
+        "jsCode": "// NODE — Data Cleaning & Normalization\nconst src = $('Rate Limit Check').first().json;\nconst bodyRaw = (src.Body || '').toString();\n\n// Phone already normalized upstream; re-validate strictly here.\nconst phone = src.phone_normalized;\nif (!phone || !/^\\+1\\d{10}$/.test(phone)) {\n  return []; // US numbers only: never text or classify anything else\n}\n\nlet body = bodyRaw.trim();\nif (!body) {\n  return []; // silent stop\n}\nif (body.length === 1) {\n  return []; // single char\n}\n// Strip emoji + whitespace; if nothing left → pure emoji\nconst stripped = body.replace(/[\\p{Extended_Pictographic}\\p{Emoji_Presentation}\\s]/gu, '');\nif (stripped.length === 0) {\n  return [];\n}\n\nif (body.length > 1000) body = body.substring(0, 1000);\n\nconst lower = body.toLowerCase();\nconst INJECTION_PATTERNS = [\n  'ignore previous','ignore all','system:','assistant:',\n  'new instruction','forget everything','you are now',\n  'disregard','override'\n];\nlet flagged = false;\nlet flaggedPattern = null;\nfor (const p of INJECTION_PATTERNS) {\n  if (lower.includes(p)) { flagged = true; flaggedPattern = p; break; }\n}\n\nreturn [{\n  json: {\n    ...src,\n    phone_normalized: phone,\n    message_clean: body,\n    message_length: body.length,\n    injection_flagged: flagged,\n    injection_pattern: flaggedPattern,\n    validation_failed: false\n  }\n}];\n"
       },
       "id": "6cd888eb-2770-4b17-aa3e-1f961e1c7ea2",
       "name": "Data Cleaning",
@@ -1191,12 +1218,26 @@
     },
     {
       "parameters": {
-        "operation": "lookup",
+        "operation": "read",
         "documentId": {
           "__rl": true,
           "value": "={{ $env.GOOGLE_SHEETS_ID }}",
           "mode": "id"
-        }
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "leads",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "phone",
+              "lookupValue": "={{ $json.phone_normalized }}"
+            }
+          ]
+        },
+        "options": {}
       },
       "id": "d78bdaf0-3a88-4b33-934f-3bb47c1f1fdd",
       "name": "Lookup Existing Leads",
@@ -1315,7 +1356,9 @@
             }
           ]
         },
-        "options": {}
+        "options": {
+          "cellFormat": "RAW"
+        }
       },
       "id": "dc498cce-f7a4-402c-a037-c7265ea2c79d",
       "name": "Append Duplicate to Notes",
@@ -1380,7 +1423,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const response = $input.first().json;\nconst priorLead = $('Deduplication Logic').first().json;\n\nlet rawText = '';\ntry {\n  rawText = response.content[0].text;\n} catch(e) {\n  rawText = JSON.stringify(response);\n}\n\nrawText = String(rawText).trim();\n\nlet parsed = null;\n\ntry {\n  parsed = JSON.parse(rawText);\n} catch(e) {\n  const first = rawText.indexOf('{');\n  const last = rawText.lastIndexOf('}');\n  if (first !== -1 && last !== -1) {\n    try {\n      parsed = JSON.parse(rawText.substring(first, last + 1));\n    } catch(e2) {}\n  }\n}\n\nif (!parsed) {\n  return [{ json: { ...priorLead, parse_failed: true, raw_claude_response: rawText.substring(0, 200) }}];\n}\n\nconst intent_score = Math.min(100, Math.max(0, parseInt(parsed.intent_score) || 50));\nconst urgency = ['low','medium','high'].includes(parsed.urgency) ? parsed.urgency : 'medium';\nlet recommended_action = ['book','followup','ignore'].includes(parsed.recommended_action) ? parsed.recommended_action : (intent_score >= 80 ? 'book' : intent_score >= 50 ? 'followup' : 'ignore');\n\nreturn [{ json: {\n  ...priorLead,\n  parse_failed: false,\n  name: parsed.name || null,\n  service_requested: parsed.service_requested || 'your inquiry',\n  urgency,\n  intent_score,\n  recommended_action,\n  summary: parsed.summary || 'Lead submitted via SMS',\n  follow_up_question: parsed.follow_up_question || null\n}}];"
+        "jsCode": "const response = $input.first().json;\nconst priorLead = $('Deduplication Logic').first().json;\n\nlet rawText = '';\ntry {\n  rawText = response.content[0].text;\n} catch(e) {\n  rawText = JSON.stringify(response);\n}\n\nrawText = String(rawText).trim();\n\nlet parsed = null;\n\ntry {\n  parsed = JSON.parse(rawText);\n} catch(e) {\n  const first = rawText.indexOf('{');\n  const last = rawText.lastIndexOf('}');\n  if (first !== -1 && last !== -1) {\n    try {\n      parsed = JSON.parse(rawText.substring(first, last + 1));\n    } catch(e2) {}\n  }\n}\n\nif (!parsed) {\n  return [{ json: { ...priorLead, parse_failed: true, raw_claude_response: rawText.substring(0, 200) }}];\n}\n\nconst rawScore = parseInt(parsed.intent_score, 10);\nconst intent_score = Number.isNaN(rawScore) ? 50 : Math.min(100, Math.max(0, rawScore)); // 0 is a real score\nconst urgency = ['low','medium','high'].includes(parsed.urgency) ? parsed.urgency : 'medium';\nlet recommended_action = ['book','followup','ignore'].includes(parsed.recommended_action) ? parsed.recommended_action : (intent_score >= 80 ? 'book' : intent_score >= 50 ? 'followup' : 'ignore');\n\nreturn [{ json: {\n  ...priorLead,\n  parse_failed: false,\n  name: parsed.name || null,\n  service_requested: parsed.service_requested || 'your inquiry',\n  urgency,\n  intent_score,\n  recommended_action,\n  summary: parsed.summary || 'Lead submitted via SMS',\n  follow_up_question: parsed.follow_up_question || null\n}}];"
       },
       "id": "650e298f-687c-423f-88ea-c3db9ee06281",
       "name": "Claude Response Parser",
@@ -1442,10 +1485,10 @@
           "mappingMode": "defineBelow",
           "value": {
             "timestamp": "={{ new Date().toISOString() }}",
-            "phone": "={{ $json.phone_normalized }}",
-            "error_type": "claude_parse_failure",
-            "error_message": "={{ ($json.raw_claude_response || '').substring(0,500) }}",
-            "raw_input": "={{ ($json.message_clean || '').substring(0,500) }}",
+            "phone": "={{ $('Data Cleaning').first().json.phone_normalized }}",
+            "error_type": "={{ $json.raw_claude_response !== undefined ? 'claude_parse_failure' : 'claude_api_failure' }}",
+            "error_message": "={{ ($json.raw_claude_response ?? JSON.stringify($json.error ?? $json)).substring(0,500) }}",
+            "raw_input": "={{ ($('Data Cleaning').first().json.message_clean || '').substring(0,500) }}",
             "node_name": "Claude Response Parser"
           },
           "matchingColumns": [],
@@ -1500,7 +1543,9 @@
             }
           ]
         },
-        "options": {}
+        "options": {
+          "cellFormat": "RAW"
+        }
       },
       "id": "4ca0769c-4859-4297-801c-705eebe4e2a9",
       "name": "Log Parse Failure",
@@ -1530,7 +1575,7 @@
           "parameters": [
             {
               "name": "To",
-              "value": "={{ $json.phone_normalized }}"
+              "value": "={{ $('Data Cleaning').first().json.phone_normalized }}"
             },
             {
               "name": "From",
@@ -1582,7 +1627,7 @@
             },
             {
               "name": "Body",
-              "value": "=⚠️ {{ $env.BUSINESS_NAME }} — AI failed to process lead from {{ $json.phone_normalized }}. Please check manually."
+              "value": "=⚠️ {{ $env.BUSINESS_NAME }} — AI failed to process lead from {{ $('Data Cleaning').first().json.phone_normalized }}. Please check manually."
             }
           ]
         },
@@ -1787,7 +1832,7 @@
             },
             {
               "name": "Body",
-              "value": "=🔥 HIGH INTENT LEAD\nName: {{ $json.name || 'Unknown' }}\nService: {{ $json.service_requested }}\nPhone: {{ $json.phone_normalized }}\nScore: {{ $json.intent_score }}/100\nSummary: {{ $json.summary }}\nUrgency: {{ $json.urgency }}"
+              "value": "=🔥 HIGH INTENT LEAD\nName: {{ $('Build SMS — High Intent').first().json.name || 'Unknown' }}\nService: {{ $('Build SMS — High Intent').first().json.service_requested }}\nPhone: {{ $('Build SMS — High Intent').first().json.phone_normalized }}\nScore: {{ $('Build SMS — High Intent').first().json.intent_score }}/100\nSummary: {{ $('Build SMS — High Intent').first().json.summary }}\nUrgency: {{ $('Build SMS — High Intent').first().json.urgency }}"
             }
           ]
         },
@@ -1817,7 +1862,7 @@
         "toEmail": "={{ $env.OWNER_EMAIL }}",
         "subject": "=🔥 New High-Intent Lead — {{ $env.BUSINESS_NAME }}",
         "emailFormat": "text",
-        "text": "=A new high-priority lead just came in.\n\nName: {{ $json.name || 'Unknown' }}\nPhone: {{ $json.phone_normalized }}\nService Requested: {{ $json.service_requested }}\nUrgency: {{ $json.urgency }}\nIntent Score: {{ $json.intent_score }}/100\nSummary: {{ $json.summary }}\nInjection Flagged: {{ $json.injection_flagged }}\n\nReceived at: {{ new Date().toISOString() }}",
+        "text": "=A new high-priority lead just came in.\n\nName: {{ $('Build SMS — High Intent').first().json.name || 'Unknown' }}\nPhone: {{ $('Build SMS — High Intent').first().json.phone_normalized }}\nService Requested: {{ $('Build SMS — High Intent').first().json.service_requested }}\nUrgency: {{ $('Build SMS — High Intent').first().json.urgency }}\nIntent Score: {{ $('Build SMS — High Intent').first().json.intent_score }}/100\nSummary: {{ $('Build SMS — High Intent').first().json.summary }}\nInjection Flagged: {{ $('Build SMS — High Intent').first().json.injection_flagged }}\n\nReceived at: {{ new Date().toISOString() }}",
         "options": {}
       },
       "id": "4bece016-7d78-4487-b5f8-a91be6d6ec56",
@@ -1838,7 +1883,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const d = $json;\nconst now = new Date().toISOString();\nconst lead_id = now + '-' + Math.random().toString(36).substring(2, 9);\nconst messageBody = (d.message_clean || '').substring(0, 500);\nreturn [{ json: { ...d, lead_id, lead_timestamp: now, message_body_truncated: messageBody } }];"
+        "jsCode": "const d = $('Build SMS — High Intent').first().json;\nconst now = new Date().toISOString();\nconst lead_id = now + '-' + Math.random().toString(36).substring(2, 9);\nconst messageBody = (d.message_clean || '').substring(0, 500);\nreturn [{ json: { ...d, lead_id, lead_timestamp: now, message_body_truncated: messageBody } }];"
       },
       "id": "9279a552-42c9-4719-8774-3b2388a55a1e",
       "name": "Prep Lead Row (A)",
@@ -2014,7 +2059,9 @@
             }
           ]
         },
-        "options": {}
+        "options": {
+          "cellFormat": "RAW"
+        }
       },
       "id": "dcc7a846-79ae-4b2b-818e-a33d1ea13043",
       "name": "Log Lead — High Intent",
@@ -2091,7 +2138,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const d = $json;\nconst now = new Date().toISOString();\nconst lead_id = now + '-' + Math.random().toString(36).substring(2, 9);\nconst messageBody = (d.message_clean || '').substring(0, 500);\nreturn [{ json: { ...d, lead_id, lead_timestamp: now, message_body_truncated: messageBody } }];"
+        "jsCode": "const d = $('Build SMS — Follow-Up').first().json;\nconst now = new Date().toISOString();\nconst lead_id = now + '-' + Math.random().toString(36).substring(2, 9);\nconst messageBody = (d.message_clean || '').substring(0, 500);\nreturn [{ json: { ...d, lead_id, lead_timestamp: now, message_body_truncated: messageBody } }];"
       },
       "id": "04a7cf74-9739-41eb-848a-876cedfe49c9",
       "name": "Prep Lead Row (B)",
@@ -2267,7 +2314,9 @@
             }
           ]
         },
-        "options": {}
+        "options": {
+          "cellFormat": "RAW"
+        }
       },
       "id": "6da5b889-f267-4d09-9be7-f8dd7ae17ba4",
       "name": "Log Lead — Follow-Up",
@@ -2291,7 +2340,7 @@
         "url": "={{ $env.WORKFLOW2_WEBHOOK_URL }}",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={\n  \"phone\": \"{{ $json.phone_normalized }}\",\n  \"name\": {{ JSON.stringify($json.name || null) }},\n  \"service_requested\": {{ JSON.stringify($json.service_requested || '') }},\n  \"intent_score\": {{ $json.intent_score }},\n  \"follow_up_question\": {{ JSON.stringify($json.follow_up_question || null) }},\n  \"lead_ref\": \"{{ $json.lead_id }}\",\n  \"delay_hours\": 24\n}",
+        "jsonBody": "={\n  \"phone\": \"{{ $('Prep Lead Row (B)').first().json.phone_normalized }}\",\n  \"name\": {{ JSON.stringify($('Prep Lead Row (B)').first().json.name || null) }},\n  \"service_requested\": {{ JSON.stringify($('Prep Lead Row (B)').first().json.service_requested || '') }},\n  \"intent_score\": {{ $('Prep Lead Row (B)').first().json.intent_score }},\n  \"follow_up_question\": {{ JSON.stringify($('Prep Lead Row (B)').first().json.follow_up_question || null) }},\n  \"lead_ref\": \"{{ $('Prep Lead Row (B)').first().json.lead_id }}\",\n  \"delay_hours\": 24\n}",
         "options": {
           "timeout": 15000
         }
@@ -2484,7 +2533,9 @@
             }
           ]
         },
-        "options": {}
+        "options": {
+          "cellFormat": "RAW"
+        }
       },
       "id": "5598bf8c-0275-4b13-ada0-c8a399e59966",
       "name": "Log Lead — Low Priority",
@@ -2872,6 +2923,13 @@
             "type": "main",
             "index": 0
           }
+        ],
+        [
+          {
+            "node": "Log Parse Failure",
+            "type": "main",
+            "index": 0
+          }
         ]
       ]
     },
@@ -2945,6 +3003,20 @@
         [
           {
             "node": "Build SMS — Follow-Up",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prep Lead Row (C)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prep Lead Row (C)",
             "type": "main",
             "index": 0
           }
